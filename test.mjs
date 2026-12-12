@@ -1,7 +1,7 @@
 // Run: node test.mjs [timestamp signature body]  (tests/test_sdk.py passes a signature made by Boostly's own sender)
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { Boostly, BoostlyError, rewardable, verifyWebhook } from './boostly.mjs';
+import { Boostly, BoostlyFactory, BoostlyAdvertiser, BoostlyError, rewardable, verifyWebhook, parseWebhook, usdToMinor, minorToUsd, formatUsd } from './boostly.mjs';
 
 const calls = [];
 const json = (status, data, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -87,3 +87,87 @@ console.log('boostly js sdk: ok');
  assert.equal(rewardable({payload:{event:'task.confirmed',paid:false}}),false);
  assert.throws(()=>b.check(9,'..'));
  console.log('security regression checks: ok');
+
+const recorded = [];
+const recorder = async (url, init) => {
+  const request = {path:new URL(url).pathname, query:Object.fromEntries(new URL(url).searchParams), method:init.method, headers:init.headers, body:init.body ? JSON.parse(init.body):undefined};
+  recorded.push(request);
+  if (request.method === 'DELETE' && request.path === '/factory/key') return new Response(null,{status:204});
+  if (request.path === '/v1/factory/bots' && request.method === 'GET') return json(200,{bots:[{bot_id:1}],total:1});
+  if (request.path === '/v1/gate/check') return json(200,{access:true,tasks:[]});
+  return json(200,{status:'ok'});
+};
+const ad = new BoostlyAdvertiser('personal-key',{fetch:recorder});
+const pid = 'a'.repeat(32);
+const key = 'operation-test-1234';
+const matrix = [
+  ['GET','/balance',()=>ad.balance()],
+  ['GET','/history',()=>ad.history()],
+  ['GET','/balance/transfer-recipient',()=>ad.transferRecipient('@alice'),undefined,{recipient:'@alice'}],
+  ['POST','/balance/transfers',()=>ad.transfer(42,12345,{idempotencyKey:key}),{recipient_telegram_id:42,amount_minor:12345},undefined,key],
+  ['GET','/campaigns/meta',()=>ad.campaignsMeta()],
+  ['GET','/campaigns',()=>ad.campaigns()],
+  ['GET','/campaigns/c1',()=>ad.campaign('c1')],
+  ['POST','/campaigns',()=>ad.createCampaign({kind:'channel',price_minor:100,budget_minor:20000,limit_total:200,channel_ref:'@channel',idempotencyKey:key}),{kind:'channel',price_minor:100,budget_minor:20000,limit_total:200,channel_ref:'@channel'},undefined,key],
+  ['PATCH','/campaigns/c1',()=>ad.editCampaign('c1',{price_minor:100,budget_minor:20000,limit_total:200}),{price:100,budget:20000,limit_total:200}],
+  ['DELETE','/campaigns/c1',()=>ad.deleteCampaign('c1')],
+  ['POST','/campaigns/c1/bots',()=>ad.setCampaignBots('c1',[pid]),{only_platforms:[pid]}],
+  ['POST','/campaigns/c1/spread',()=>ad.spreadCampaign('c1',7),{days:7}],
+  ['POST','/campaigns/c1/fund',()=>ad.fundCampaign('c1',100,{idempotencyKey:key}),{amount_minor:100},undefined,key],
+  ['POST','/campaigns/c1/link',()=>ad.setCampaignLink('c1','https://t.me/example'),{link:'https://t.me/example'}],
+  ['POST','/campaigns/c1/state',()=>ad.setCampaignState('c1','closed'),{status:'closed'}],
+  ['GET','/catalog',()=>ad.catalog()],
+  ['POST','/catalog/cart',()=>ad.setCatalogCart([pid]),{platforms:[pid]}],
+  ['GET','/factory/key',()=>ad.factoryKeyStatus()],
+  ['POST','/factory/key',()=>ad.issueFactoryKey()],
+  ['DELETE','/factory/key',()=>ad.revokeFactoryKey()]
+];
+for (const [method,path,call,body,query,idem] of matrix) {
+  const n=recorded.length;
+  await call();
+  assert.equal(recorded.length,n+1);
+  const last=recorded.at(-1);
+  assert.equal(last.method,method);
+  assert.equal(last.path,path);
+  assert.equal(last.headers.Authorization,'Bearer personal-key');
+  assert.deepEqual(last.body,body);
+  assert.deepEqual(last.query,query||{});
+  assert.equal(last.headers['Idempotency-Key'],idem);
+}
+let attempts=0;
+const uncertain=new BoostlyAdvertiser('personal-key',{fetch:async()=>{attempts++;throw new Error('timeout');}});
+for (const call of [()=>uncertain.transfer(42,100),()=>uncertain.fundCampaign('c1',100),()=>uncertain.createCampaign({price_minor:100,channel_ref:'@channel',draft:true})]) {
+  const before=attempts;
+  await assert.rejects(call(),e=>e.code==='network_error' && /^sdk-/.test(e.idempotencyKey) && !e.retryable);
+  assert.equal(attempts,before+1);
+}
+const before=recorded.length;
+for(const bad of [0,-1,0.1,NaN,Infinity,1e12+1,'100',true]) assert.throws(()=>ad.transfer(42,bad));
+assert.throws(()=>ad.createCampaign({price_minor:100}));
+assert.throws(()=>ad.editCampaign('c1',{}));
+assert.throws(()=>ad.setCampaignState('c1','invalid'));
+assert.throws(()=>ad.fundCampaign('..',100));
+assert.throws(()=>ad.setCatalogCart([]));
+assert.throws(()=>ad.transfer(42,100,{idempotencyKey:'short'}));
+assert.equal(recorded.length,before);
+assert.equal(usdToMinor('1.2345'),12345);
+assert.equal(usdToMinor('0.0001'),1);
+assert.equal(usdToMinor('-0.05'),-500);
+assert.equal(minorToUsd(12345),'1.2345');
+assert.equal(formatUsd(-500),'-$0.05');
+assert.equal(formatUsd(10000),'$1.00');
+assert.throws(()=>usdToMinor(0.1));
+assert.throws(()=>usdToMinor('0.00001'));
+const eventBody=JSON.stringify({sequence:1,id:'event-1',payload:{event:'task.confirmed',paid:true}});
+const signedHeaders={'X-Boostly-Timestamp':String(now),'X-Boostly-Signature':sign(now,'whsec',eventBody)};
+assert.equal(parseWebhook(eventBody,signedHeaders,'whsec',{now}).id,'event-1');
+assert.throws(()=>parseWebhook(eventBody+' ',signedHeaders,'whsec',{now}),rejectsCode('invalid_signature'));
+const factory=new BoostlyFactory('factory-key',{fetch:recorder});
+assert.throws(()=>factory.connect('123456:example-token-placeholder'));
+await factory.connect('123456:example-token-placeholder',{consent:true,max_tasks:5});
+assert.equal(recorded.at(-1).body.consent,true);
+assert.equal(recorded.at(-1).headers.Authorization,'Bearer factory-key');
+const bots=[];
+for await(const bot of factory.iterBots()) bots.push(bot);
+assert.equal(bots.length,1);
+console.log('advertiser: 20 routes verified; money, webhooks and factory checks: ok');
