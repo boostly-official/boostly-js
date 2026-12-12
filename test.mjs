@@ -94,7 +94,11 @@ const recorder = async (url, init) => {
   recorded.push(request);
   if (request.method === 'DELETE' && request.path === '/factory/key') return new Response(null,{status:204});
   if (request.path === '/v1/factory/bots' && request.method === 'GET') return json(200,{bots:[{bot_id:1}],total:1});
-  if (request.path === '/v1/gate/check') return json(200,{access:true,tasks:[]});
+  if (request.path === '/v1/gate/check' || request.path === '/v1/gate') return json(200,{access:true,tasks:[]});
+  if (request.path === '/v1/tasks') return json(200,{tasks:[]});
+  if (request.path === '/v1/tasks/check') return json(200,{results:[{id:'t1',status:'confirmed',paid:true}],confirmed_ids:['t1']});
+  if (request.path === '/v1/tasks/t1/check') return json(200,{id:'t1',status:'confirmed',paid:true});
+  if (request.path === '/v1/events') return json(200,[]);
   return json(200,{status:'ok'});
 };
 const ad = new BoostlyAdvertiser('personal-key',{fetch:recorder});
@@ -205,3 +209,41 @@ await assert.rejects(large.stats(),rejectsCode('response_too_large'));
 assert.equal(rewardable({status:'confirmed',paid:'false'}),false);
 assert.equal(rewardable({status:'confirmed',op:0}),false);
 console.log('platform and factory validation: ok');
+
+const remaining = [
+  ['GET','/v1/tasks',()=>platform.tasks(42),undefined,{telegram_user_id:'42'}],
+  ['POST','/v1/tasks/t1/check',()=>platform.check(42,'t1'),{telegram_user_id:42}],
+  ['POST','/v1/tasks/check',()=>platform.checkMany(42,['t1']),{telegram_user_id:42,task_ids:['t1']}],
+  ['GET','/v1/gate',()=>platform.gate(42),undefined,{telegram_user_id:'42'}],
+  ['POST','/v1/gate/check',()=>platform.gateCheck(42),{telegram_user_id:42}],
+  ['POST','/v1/ads/show',()=>platform.showAd(42,{isPremium:false}),{telegram_user_id:42,is_premium:false}],
+  ['GET','/v1/events',()=>platform.events(5),undefined,{after_sequence:'5'}],
+  ['PUT','/v1/webhook',()=>platform.setWebhook('https://example.com/webhook'),{url:'https://example.com/webhook'}],
+  ['GET','/v1/webhook',()=>platform.webhookStatus()],
+  ['DELETE','/v1/webhook',()=>platform.deleteWebhook()],
+  ['POST','/v1/webhook/test',()=>platform.testWebhook()],
+  ['GET','/v1/self-test',()=>platform.selfTest()],
+  ['GET','/v1/factory/child/stats',()=>platform.stats()],
+  ['GET','/v1/factory/bots',()=>factory.bots({offset:1,limit:10,status:'active'}),undefined,{offset:'1',limit:'10',status:'active'}],
+  ['POST','/v1/factory/bots',()=>factory.connect('mock-token',{consent:true,max_tasks:5}),{max_tasks:5,bot_token:'mock-token',consent:true}],
+  ['GET','/v1/factory/bots/42',()=>factory.bot(42)],
+  ['PATCH','/v1/factory/bots/42',()=>factory.update(42,{is_active:false}),{is_active:false}],
+  ['GET','/v1/factory/bots/42/sources',()=>factory.botSources(42)],
+  ['PATCH','/v1/factory/bots/42/sources/example',()=>factory.setBotSource(42,'example',false),{enabled:false}],
+  ['GET','/v1/factory/bots/42/stats',()=>factory.botStats(42)],
+  ['GET','/v1/factory/bots/42/self-test',()=>factory.botSelfTest(42)],
+  ['POST','/v1/factory/bots/42/api-key',()=>factory.rotateKey(42)]
+];
+for (const [method,path,call,body,query] of remaining) {
+  const count=recorded.length;
+  await call();
+  assert.equal(recorded.length,count+1);
+  const last=recorded.at(-1);
+  assert.equal(last.method,method);
+  assert.equal(last.path,path);
+  assert.deepEqual(last.body,body);
+  assert.deepEqual(last.query,query||{});
+  assert.equal(last.headers.Authorization,path.startsWith('/v1/factory/bots')?'Bearer factory-key':'Bearer platform-key');
+}
+assert.equal(matrix.length+remaining.length,42);
+console.log('all 42 documented API routes: mock request checks passed');
