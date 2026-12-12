@@ -171,3 +171,37 @@ const bots=[];
 for await(const bot of factory.iterBots()) bots.push(bot);
 assert.equal(bots.length,1);
 console.log('advertiser: 20 routes verified; money, webhooks and factory checks: ok');
+
+const platform=new Boostly('platform-key',{fetch:recorder});
+assert.throws(()=>platform.tasks(1,{limit:0}));
+assert.throws(()=>platform.tasks(1,{kind:'other'}));
+assert.throws(()=>platform.tasks(1,{exclude:'not-array'}));
+assert.throws(()=>platform.tasks(1,{isPremium:'false'}));
+assert.throws(()=>platform.events(-1));
+assert.throws(()=>platform.setWebhook('http://example.com/hook'));
+assert.throws(()=>factory.bots({limit:101}));
+assert.throws(()=>factory.setBotSource(1,'..',true));
+assert.throws(()=>factory.setBotSource(1,'test','false'));
+assert.throws(()=>factory.update(1,{max_tasks:31}));
+assert.throws(()=>factory.update(1,{}));
+const oldFactory=process.env.BOOSTLY_FACTORY_KEY,oldPlatform=process.env.BOOSTLY_API_KEY;
+try {
+  delete process.env.BOOSTLY_FACTORY_KEY;
+  process.env.BOOSTLY_API_KEY='platform-only';
+  assert.throws(()=>new BoostlyFactory());
+} finally {
+  if(oldFactory===undefined) delete process.env.BOOSTLY_FACTORY_KEY; else process.env.BOOSTLY_FACTORY_KEY=oldFactory;
+  if(oldPlatform===undefined) delete process.env.BOOSTLY_API_KEY; else process.env.BOOSTLY_API_KEY=oldPlatform;
+}
+const weird=new Boostly('platform-key',{fetch:async()=>json(200,{access:'false'})});
+assert.equal((await weird.gate(1)).fail_open,true);
+await assert.rejects(weird.gate(1,{failOpen:false}),rejectsCode('unexpected_response'));
+const shape=new Boostly('platform-key',{fetch:async()=>json(200,{})});
+await assert.rejects(shape.check(1,'t'),rejectsCode('unexpected_response'));
+const stuck=new Boostly('platform-key',{fetch:async()=>json(200,[{id:'e',sequence:0,payload:{event:'task.confirmed'}}])});
+await assert.rejects(async()=>{for await(const event of stuck.iterEvents()) void event;},rejectsCode('invalid_event_cursor'));
+const large=new Boostly('platform-key',{fetch:async()=>new Response('{}',{headers:{'Content-Length':String(8*1024*1024+1)}})});
+await assert.rejects(large.stats(),rejectsCode('response_too_large'));
+assert.equal(rewardable({status:'confirmed',paid:'false'}),false);
+assert.equal(rewardable({status:'confirmed',op:0}),false);
+console.log('platform and factory validation: ok');
