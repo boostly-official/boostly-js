@@ -333,8 +333,7 @@ export function minorToUsd(value) {
 export function formatUsd(value) {
   const raw = minorToUsd(value);
   const [whole, fraction] = raw.replace('-', '').split('.');
-  return (value < 0 ? '-' : '') + '
- + whole + '.' + fraction.replace(/0+$/, '').padEnd(2, '0');
+  return (value < 0 ? '-' : '') + '$' + whole + '.' + fraction.replace(/0+$/, '').padEnd(2, '0');
 }
 function moneyKey(key = 'sdk-' + randomUUID()) {
   if (typeof key !== 'string' || !/^[\x20-\x7e]{8,128}$/.test(key) || key.trim() !== key) throw new TypeError('Invalid idempotency key');
