@@ -100,6 +100,10 @@ const recorder = async (url, init) => {
   if (request.path === '/v1/tasks/t1/check') return json(200,{id:'t1',status:'confirmed',paid:true});
   if (request.path === '/v1/events') return json(200,[]);
   if (request.path === '/v1/webhook/history') return json(200,{items:[]});
+  if (request.path === '/balance') return json(200,{available_minor:12345,currency:'USD'});
+  if (request.path === '/balance/transfers') return json(200,{journal_id:1,amount_minor:request.body.amount_minor});
+  if (request.path === '/campaigns' && request.method === 'POST') return json(201,{id:'c1',status:'draft'});
+  if (request.path === '/campaigns/c1/fund') return json(200,{budget_minor:20000,spent_minor:0,status:'active'});
   return json(200,{status:'ok'});
 };
 const ad = new BoostlyAdvertiser('personal-key',{fetch:recorder});
@@ -257,3 +261,12 @@ await platform.tasks(1,{exclude:longIds});
 assert.deepEqual(recorded.at(-1).query.exclude.split(','),longIds.slice(0,7));
 assert.throws(()=>platform.webhookReplay(0));
 assert.throws(()=>platform.sandboxRun({sendWebhook:'true'}));
+
+const malformed = value => new BoostlyAdvertiser('test-key',{fetch:async()=>json(200,value)});
+await assert.rejects(malformed({available_minor:'100'}).balance(),rejectsCode('unexpected_response'));
+await assert.rejects(malformed({journal_id:1,amount_minor:101}).transfer(42,100,{idempotencyKey:key}),e=>e.code==='unexpected_response'&&e.idempotencyKey===key&&!e.retryable);
+await assert.rejects(malformed({status:'ok'}).createCampaign({price_minor:100,channel_ref:'@channel',draft:true,idempotencyKey:key}),e=>e.code==='unexpected_response'&&e.idempotencyKey===key&&!e.retryable);
+await assert.rejects(malformed({budget_minor:100.1,spent_minor:0,status:'active'}).fundCampaign('c1',100,{idempotencyKey:key}),e=>e.code==='unexpected_response'&&e.idempotencyKey===key&&!e.retryable);
+const ambiguous = new BoostlyFactory('factory-key',{fetch:async()=>{throw new Error('network failure');}});
+await assert.rejects(ambiguous.rotateKey(1),e=>e.code==='network_error'&&!e.retryable);
+console.log('financial response validation and mutation error policy: ok');
