@@ -1,4 +1,5 @@
 export declare const DEFAULT_BASE_URL: string;
+export interface ClientOptions { baseUrl?: string; timeoutMs?: number; fetch?: typeof fetch; }
 
 export interface Task {
   id: string;
@@ -48,6 +49,7 @@ export declare class BoostlyError extends Error {
   status: number | null;
   retryAfter: number | null;
   retryable: boolean;
+  idempotencyKey?: string;
 }
 
 export declare function rewardable(result: CheckResult | Record<string, unknown> | null | undefined): boolean;
@@ -62,7 +64,7 @@ export declare function verifyWebhook(
 export declare class Boostly {
   static rewardable: typeof rewardable;
   static verifyWebhook: typeof verifyWebhook;
-  constructor(apiKey: string, options?: { baseUrl?: string; timeoutMs?: number; fetch?: typeof fetch });
+  constructor(apiKey?: string, options?: ClientOptions);
   tasks(userId: number, options?: ProfileOptions & { limit?: number; kind?: 'channel' | 'bot' | 'link'; exclude?: string[]; initData?: string; gender?: 'male' | 'female'; age?: number | string }): Promise<TasksPage>;
   check(userId: number, taskId: string): Promise<CheckResult>;
   checkMany(userId: number, taskIds: string[]): Promise<BatchCheck>;
@@ -86,7 +88,8 @@ export interface FactorySettings {
 
 export declare class BoostlyFactory extends Boostly {
   bots(options?: { offset?: number; limit?: number; status?: 'pending' | 'active' | 'disabled' | 'rejected'; activity?: 'online' | 'idle' | 'no_requests' }): Promise<Record<string, unknown>>;
-  connect(botToken: string, settings?: FactorySettings): Promise<{ bot: Record<string, unknown> & { api_key?: string }; created: boolean }>;
+  iterBots(options?: { offset?: number; limit?: number; status?: 'pending' | 'active' | 'disabled' | 'rejected'; activity?: 'online' | 'idle' | 'no_requests' }): AsyncGenerator<Record<string, unknown>>;
+  connect(botToken: string, settings: FactorySettings & { consent: true }): Promise<{ bot: Record<string, unknown> & { api_key?: string }; created: boolean }>;
   bot(botId: number): Promise<{ bot: Record<string, unknown> }>;
   update(botId: number, settings?: FactorySettings & { is_active?: boolean }): Promise<{ bot: Record<string, unknown> }>;
   botStats(botId: number): Promise<Record<string, unknown>>;
@@ -96,4 +99,48 @@ export declare class BoostlyFactory extends Boostly {
   rotateKey(botId: number): Promise<{ api_key: string }>;
 }
 
+export declare function parseWebhook(body: string | Uint8Array, headers: Parameters<typeof verifyWebhook>[1], secret: string, options?: Parameters<typeof verifyWebhook>[3]): BoostlyEvent;
+export declare const MINOR_PER_USD: 10000;
+export declare const MAX_AMOUNT_MINOR: 1000000000000;
+export declare function usdToMinor(value: string): number;
+export declare function minorToUsd(value: number): string;
+export declare function formatUsd(value: number): string;
+export interface MoneyOptions { idempotencyKey?: string; }
+export interface Balance { available_minor: number; campaign_reserved_minor?: number; withdrawal_reserved_minor?: number; held_minor?: number; debt_minor?: number; bonus_minor?: number; [key: string]: unknown; }
+export interface CampaignEdit { title?: string; topic?: string; price_minor?: number; budget_minor?: number; limit_total?: number; }
+export interface CampaignCreate extends CampaignEdit, MoneyOptions {
+  kind?: 'channel' | 'bot' | 'link' | 'folder';
+  price_minor: number;
+  draft?: boolean;
+  channel_ref?: string;
+  channel_id?: number;
+  link?: string;
+  bot_token?: string;
+  bot_link?: string;
+  audience?: 'all' | 'premium' | 'ru';
+  only_platforms?: string[];
+}
+export declare class BoostlyAdvertiser {
+  constructor(apiKey?: string, options?: ClientOptions);
+  balance(): Promise<Balance>;
+  history(): Promise<Record<string, unknown>[]>;
+  transferRecipient(recipient: string | number): Promise<{ telegram_id: number; [key: string]: unknown }>;
+  transfer(recipientTelegramId: number, amountMinor: number, options?: MoneyOptions): Promise<{ journal_id: number; amount_minor: number; [key: string]: unknown }>;
+  campaignsMeta(): Promise<Record<string, unknown>>;
+  campaigns(): Promise<{ campaigns: Record<string, unknown>[]; [key: string]: unknown }>;
+  campaign(id: string): Promise<Record<string, unknown>>;
+  createCampaign(options: CampaignCreate): Promise<{ id: string; status: string; [key: string]: unknown }>;
+  editCampaign(id: string, options: CampaignEdit): Promise<Record<string, unknown>>;
+  deleteCampaign(id: string): Promise<Record<string, unknown>>;
+  setCampaignBots(id: string, ids: string[]): Promise<{ only_platforms: string[]; [key: string]: unknown }>;
+  spreadCampaign(id: string, days: number): Promise<{ daily_limit: number; [key: string]: unknown }>;
+  fundCampaign(id: string, amountMinor: number, options?: MoneyOptions): Promise<{ status: string; budget_minor: number; spent_minor: number; [key: string]: unknown }>;
+  setCampaignLink(id: string, link?: string): Promise<Record<string, unknown>>;
+  setCampaignState(id: string, status: 'active' | 'paused' | 'closed'): Promise<Record<string, unknown>>;
+  catalog(): Promise<{ items: Record<string, unknown>[]; [key: string]: unknown }>;
+  setCatalogCart(ids: string[]): Promise<{ platforms: string[]; [key: string]: unknown }>;
+  factoryKeyStatus(): Promise<{ configured: boolean; [key: string]: unknown }>;
+  issueFactoryKey(): Promise<Record<string, unknown>>;
+  revokeFactoryKey(): Promise<Record<string, unknown> | null>;
+}
 export default Boostly;
