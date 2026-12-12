@@ -66,10 +66,12 @@ function profile(userId, { languageCode, firstName, username, isPremium } = {}) 
 class BoostlyClient {
 
   /** @param {string} apiKey platform key from the Boostly bot. Options: baseUrl, timeoutMs (10 s), fetch. */
-  constructor(apiKey, { baseUrl = process.env.BOOSTLY_BASE_URL || DEFAULT_BASE_URL, timeoutMs = 10000, fetch: fetchImpl = globalThis.fetch } = {}) {
+  constructor(apiKey, { baseUrl = process.env.BOOSTLY_BASE_URL || DEFAULT_BASE_URL, timeoutMs, fetch: fetchImpl = globalThis.fetch } = {}) {
     if (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey)) throw new TypeError('apiKey is required');
     const parsed = new URL(baseUrl);
     if ((parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(parsed.hostname))) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new TypeError('baseUrl must use HTTPS without credentials, query or fragment');
+    this.defaultTimeout = timeoutMs === undefined;
+    timeoutMs ??= 10000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000 || typeof fetchImpl !== 'function') throw new TypeError('Invalid timeout or fetch');
     this.baseUrl = parsed.href.replace(/\/+$/, '');
     Object.defineProperty(this, 'apiKey', {value: apiKey, enumerable: false});
@@ -94,7 +96,7 @@ class BoostlyClient {
           'User-Agent': 'boostly-js/1.1', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
           ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(this.defaultTimeout && method === 'POST' && path.startsWith('/v1/tasks/') ? 15000 : this.timeoutMs),
       });
       if (response.status >= 300 && response.status < 400) throw failure('unexpected_redirect', response.status);
       const max = 8 * 1024 * 1024;
@@ -151,7 +153,15 @@ export class Boostly extends BoostlyClient {
     if (opts.exclude != null) {
       if (!Array.isArray(opts.exclude)) throw new TypeError('Expected array of excluded task ids');
       const ids = [...new Set(opts.exclude.map(id=>{pathId(id);return String(id);} ))].slice(0,50);
-      if (ids.length) params.exclude = str(ids.join(','),'exclude',1,2000);
+      const selected = [];
+      let length = 0;
+      for (const id of ids) {
+        const size = id.length + (selected.length ? 1 : 0);
+        if (length + size > 2000) break;
+        selected.push(id);
+        length += size;
+      }
+      if (selected.length) params.exclude = selected.join(',');
     }
     if (opts.gender != null) params.gender = choice(opts.gender,['male','female'],'gender');
     if (opts.age != null) {
@@ -227,6 +237,11 @@ export class Boostly extends BoostlyClient {
     return this.request('POST', '/v1/ads/show', { body });
   }
 
+  sandboxRun({sendWebhook = false} = {}) {
+    return this.request('POST','/v1/sandbox/run',{params:{send_webhook:String(bool(sendWebhook,'sendWebhook'))}});
+  }
+  webhookHistory() { return this.request('GET','/v1/webhook/history').then(data=>{if(!Array.isArray(data.items))throw new BoostlyError('unexpected_response');return data.items;}); }
+  webhookReplay(sequence) { return this.request('POST','/v1/webhook/replay/'+integer(sequence,'sequence',1,Number.MAX_SAFE_INTEGER)); }
   selfTest() { return this.request('GET', '/v1/self-test'); }
 
   /** Earnings, holds and completed tasks of this bot. */
