@@ -1,0 +1,62 @@
+name: Stage npm beta
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact beta version to stage (not publish)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: npm-beta
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify release version and name
+        env:
+          WANTED: ${{ inputs.version }}
+        run: |
+          node --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("package.json")); if(p.name!=="boostly-sdk" || p.version!==process.env.WANTED || !/^1\.1\.0-beta\.\d+$/.test(p.version)) process.exit(1);'
+          node --input-type=module -e 'const r=await fetch("https://registry.npmjs.org/boostly-sdk"); if(r.status!==404) { console.error("Expected an unused package name; registry status",r.status); process.exit(1); }'
+      - run: npm test
+      - run: npx --yes --package typescript@5.9.3 tsc --strict --noEmit --module NodeNext --target ES2022 types.test.mts
+      - name: Build approved public file set
+        run: |
+          npm pkg delete private
+          npm pack --json > pack.json
+          node --input-type=module -e 'import fs from "node:fs"; const [p]=JSON.parse(fs.readFileSync("pack.json")); const allowed=["LICENSE","README.md","boostly.mjs","index.d.ts","package.json"].sort(); if(JSON.stringify(p.files.map(f=>f.path).sort())!==JSON.stringify(allowed)) process.exit(1); fs.mkdirSync("dist"); fs.renameSync(p.filename,"dist/"+p.filename); console.log(p.integrity);'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-beta
+          path: dist/*.tgz
+          if-no-files-found: error
+  stage:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@11
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-beta
+          path: dist
+      - name: Stage only; maintainer approves on npmjs.com
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN"
+          npm stage publish ./dist/*.tgz --access public --tag beta --ignore-scripts

@@ -1,0 +1,50 @@
+{
+  "name": "boostly-sdk",
+  "version": "1.1.0-beta.1",
+  "description": "Official Boostly JavaScript and TypeScript SDK for Telegram bot monetization, advertising tasks and webhooks",
+  "type": "module",
+  "main": "./boostly.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./boostly.mjs"
+    }
+  },
+  "files": [
+    "boostly.mjs",
+    "index.d.ts"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/boostly-official/boostly-js.git"
+  },
+  "homepage": "https://www.boostlyofficial.online/",
+  "bugs": {
+    "url": "https://github.com/boostly-official/boostly-js/issues"
+  },
+  "keywords": [
+    "boostly",
+    "telegram",
+    "telegram-bot",
+    "monetization",
+    "advertising",
+    "typescript",
+    "sdk",
+    "webhooks"
+  ],
+  "author": "Boostly",
+  "publishConfig": {
+    "access": "public",
+    "tag": "beta",
+    "registry": "https://registry.npmjs.org/"
+  }
+}
