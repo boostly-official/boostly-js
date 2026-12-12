@@ -2,7 +2,7 @@
 
 Official Node.js SDK for the Boostly Telegram bot monetization and advertising API. Includes TypeScript declarations and has no runtime dependencies.
 
-**Development preview:** The npm package is not published yet. The SDK implements the 45 routes documented by the Python SDK; final validation and publication are pending. Do not use this preview for production payouts.
+**Development preview:** First npm beta (1.1.0-beta.1); check the npm registry for availability. The SDK implements 45 routes; live API compatibility and full response-model parity are not yet verified. Do not use this preview for production payouts.
 
 - [Boostly website](https://www.boostlyofficial.online/)
 - [Telegram bot](https://t.me/boostly_official_bot)
@@ -11,6 +11,12 @@ Official Node.js SDK for the Boostly Telegram bot monetization and advertising A
 ## Requirements
 
 Node.js 18 or newer (use a currently supported Node.js LTS release for production).
+
+## Installation (once the beta is available)
+
+```sh
+npm install boostly-sdk@beta
+```
 
 ## Local development
 
@@ -23,9 +29,9 @@ npm test
 ## Example
 
 ```js
-import { Boostly } from './boostly.mjs';
+import { Boostly } from 'boostly-sdk';
 
-const client = new Boostly(process.env.BOOSTLY_KEY);
+const client = new Boostly(process.env.BOOSTLY_API_KEY);
 const page = await client.tasks(123456789, { languageCode: 'en' });
 console.log(page.tasks.map(({ id, title }) => ({ id, title })));
 ```
@@ -47,7 +53,7 @@ The client exposes a reward eligibility helper; production rewards must also be 
 ## Account keys and monetary operations
 
 ```js
-import { BoostlyAdvertiser, usdToMinor, formatUsd } from './boostly.mjs';
+import { BoostlyAdvertiser, usdToMinor, formatUsd } from 'boostly-sdk';
 
 const advertiser = new BoostlyAdvertiser(); // BOOSTLY_ADVERTISER_KEY
 const balance = await advertiser.balance();
