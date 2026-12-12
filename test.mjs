@@ -66,3 +66,24 @@ if (stamp) assert.ok(verifyWebhook(raw, { 'X-Boostly-Timestamp': stamp, 'X-Boost
 
 assert.throws(() => new Boostly(''), TypeError);
 console.log('boostly js sdk: ok');
+
+ // Security regression checks: no real API calls.
+ const rejectsCode = code => e => e instanceof BoostlyError && e.code === code;
+ assert.throws(() => new Boostly('k', {baseUrl:'http://api.example'}));
+ assert.throws(() => new Boostly('k', {baseUrl:'https://user:pass@api.example'}));
+ let lastInit;
+ const redirect = new Boostly('k', {fetch: async (url, init) => { lastInit=init; return new Response(null,{status:302,headers:{Location:'https://other.example'}}); }});
+ await assert.rejects(redirect.stats(), rejectsCode('unexpected_redirect'));
+ assert.equal(lastInit.redirect, 'error');
+ const invalid = new Boostly('k', {fetch: async () => new Response('<html>',{status:200})});
+ await assert.rejects(invalid.stats(), rejectsCode('invalid_json'));
+ const invalidGate = await invalid.gate(1);
+ assert.equal(invalidGate.fail_open,true);
+ const bodyFailure = new Boostly('k', {fetch: async () => ({status:200,ok:true,headers:new Headers(),text:async()=>{throw new Error('secret');}})});
+ await assert.rejects(bodyFailure.stats(), rejectsCode('network_error'));
+ assert.equal(verifyWebhook(null, {'X-Boostly-Timestamp':String(now),'X-Boostly-Signature':sign(now)}, 'whsec'),false);
+ assert.equal(verifyWebhook(body, {'X-Boostly-Timestamp':String(now),'X-Boostly-Signature':sign(now)}, 'whsec',{now:NaN}),false);
+ assert.equal(rewardable({payload:{event:'task.confirmed',paid:true,op:false}}),true);
+ assert.equal(rewardable({payload:{event:'task.confirmed',paid:false}}),false);
+ assert.throws(()=>b.check(9,'..'));
+ console.log('security regression checks: ok');
