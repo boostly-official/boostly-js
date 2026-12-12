@@ -2,7 +2,7 @@
 
 Official Node.js SDK for the Boostly Telegram bot monetization and advertising API. Includes TypeScript declarations and has no runtime dependencies.
 
-**Development preview:** First npm beta (1.1.0-beta.1); check the npm registry for availability. The SDK implements 45 routes; live API compatibility and full response-model parity are not yet verified. Do not use this preview for production payouts.
+**Development preview:** A public npm beta is available. The SDK implements 45 routes; live API compatibility and full response-model parity are not yet verified. Do not use this preview for production payouts.
 
 - [Boostly website](https://www.boostlyofficial.online/)
 - [Telegram bot](https://t.me/boostly_official_bot)
@@ -12,7 +12,7 @@ Official Node.js SDK for the Boostly Telegram bot monetization and advertising A
 
 Node.js 18 or newer (use a currently supported Node.js LTS release for production).
 
-## Installation (once the beta is available)
+## Installation
 
 ```sh
 npm install boostly-sdk@beta
@@ -68,6 +68,10 @@ Use BOOSTLY_API_KEY for the platform client, BOOSTLY_FACTORY_KEY for the factory
 ## Verification
 
 Run npm test with Node.js. The tests use mocked responses and do not call production or move real money. CI tests Node.js 22 and 24 and checks the package contents. Raw JSON response shapes are retained; they are not identical to the Python SDK's parsed models.
+
+## Release process
+
+Releases are staged by the manually dispatched `stage-npm.yml` workflow on `main` using npm Trusted Publishing (OIDC). No permanent npm token is required. A maintainer reviews the staged package and approves it with 2FA on npmjs.com. Beta releases use the `beta` dist-tag; live API compatibility is not yet fully verified.
 
 ## License
 
