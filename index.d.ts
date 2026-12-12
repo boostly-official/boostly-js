@@ -78,6 +78,9 @@ export declare class Boostly {
   deleteWebhook(): Promise<Record<string, unknown>>;
   testWebhook(): Promise<Record<string, unknown>>;
   showAd(userId: number, options?: { languageCode?: string; isPremium?: boolean }): Promise<{ shown: boolean; reason?: string }>;
+  sandboxRun(options?: { sendWebhook?: boolean }): Promise<Record<string, unknown>>;
+  webhookHistory(): Promise<Record<string, unknown>[]>;
+  webhookReplay(sequence: number): Promise<Record<string, unknown>>;
   selfTest(): Promise<Record<string, unknown>>;
   stats(): Promise<Record<string, unknown>>;
 }
