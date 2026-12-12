@@ -28,7 +28,7 @@ jobs:
           WANTED: ${{ inputs.version }}
         run: |
           node --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("package.json")); if(p.name!=="boostly-sdk" || p.version!==process.env.WANTED || !/^1\.1\.0-beta\.\d+$/.test(p.version)) process.exit(1);'
-          node --input-type=module -e 'const r=await fetch("https://registry.npmjs.org/boostly-sdk"); if(r.status!==404) { console.error("Expected an unused package name; registry status",r.status); process.exit(1); }'
+          node --input-type=module -e 'const r=await fetch("https://registry.npmjs.org/boostly-sdk/"+encodeURIComponent(process.env.WANTED)); if(r.status!==404) { console.error("Expected an unpublished version; registry status",r.status); process.exit(1); }'
       - run: npm test
       - run: npx --yes --package typescript@5.9.3 tsc --strict --noEmit --module NodeNext --target ES2022 types.test.mts
       - name: Build approved public file set
@@ -42,21 +42,22 @@ jobs:
           path: dist/*.tgz
           if-no-files-found: error
   stage:
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@11
+      - run: npm install -g npm@11.21.3
       - uses: actions/download-artifact@v4
         with:
           name: npm-beta
           path: dist
       - name: Stage only; maintainer approves on npmjs.com
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
         run: |
-          test -n "$NODE_AUTH_TOKEN"
           npm stage publish ./dist/*.tgz --access public --tag beta --ignore-scripts
