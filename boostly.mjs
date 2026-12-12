@@ -23,7 +23,7 @@ export class BoostlyError extends Error {
 /** Confirmed, paid and not part of the mandatory subscription: the user may get a reward (once per task id). */
 export function rewardable(result) {
   const value = result?.payload ?? result;
-  return !!value && (value.status ?? (value.event === 'task.confirmed' ? 'confirmed' : null)) === 'confirmed' && value.paid !== false && !value.op;
+  return !!value && (value.status ?? (value.event === 'task.confirmed' ? 'confirmed' : null)) === 'confirmed' && (value.paid == null || value.paid === true) && (value.op == null || value.op === false);
 }
 
 /** Check X-Boostly-Signature: HMAC-SHA256 of "timestamp.body" with webhook_secret. `body` = the raw request body. */
@@ -56,10 +56,10 @@ function positiveId(value) {
 }
 function profile(userId, { languageCode, firstName, username, isPremium } = {}) {
   const params = { telegram_user_id: String(positiveId(userId)) };
-  if (languageCode) params.language_code = languageCode;
-  if (firstName) params.first_name = firstName;
-  if (username) params.username = username;
-  if (isPremium !== undefined && isPremium !== null) params.is_premium = isPremium ? 'true' : 'false';
+  if (languageCode != null) params.language_code = str(languageCode,'languageCode',0,16);
+  if (firstName != null) params.first_name = str(firstName,'firstName',0,128);
+  if (username != null) params.username = str(username,'username',0,64);
+  if (isPremium != null) params.is_premium = bool(isPremium,'isPremium') ? 'true' : 'false';
   return params;
 }
 
@@ -146,17 +146,28 @@ export class Boostly extends BoostlyClient {
    *  Options: languageCode, firstName, username, isPremium, limit, kind, exclude (array), initData, gender, age. */
   tasks(userId, opts = {}) {
     const params = profile(userId, opts);
-    if (opts.limit != null) params.limit = String(opts.limit);
-    if (opts.kind) params.kind = opts.kind;
-    if (opts.exclude?.length) params.exclude = opts.exclude.join(',');
-    if (opts.gender) params.gender = opts.gender;          // 'male' | 'female', when your bot knows it
-    if (opts.age != null) params.age = String(opts.age);  // years (1–99) or an age group 'c1'…'c6'
-    return this.request('GET', '/v1/tasks', { params, headers: opts.initData ? { 'X-Telegram-Init-Data': opts.initData } : undefined });
+    if (opts.limit != null) params.limit = String(integer(opts.limit,'limit',1,30));
+    if (opts.kind != null) params.kind = choice(opts.kind,['channel','bot','link'],'kind');
+    if (opts.exclude != null) {
+      if (!Array.isArray(opts.exclude)) throw new TypeError('Expected array of excluded task ids');
+      const ids = [...new Set(opts.exclude.map(id=>{pathId(id);return String(id);} ))].slice(0,50);
+      if (ids.length) params.exclude = str(ids.join(','),'exclude',1,2000);
+    }
+    if (opts.gender != null) params.gender = choice(opts.gender,['male','female'],'gender');
+    if (opts.age != null) {
+      if ((typeof opts.age !== 'string' && !Number.isSafeInteger(opts.age)) || !/^(?:[1-9][0-9]?|c[1-6])$/.test(String(opts.age))) throw new TypeError('Invalid age');
+      params.age = String(opts.age);
+    }
+    const headers = opts.initData != null ? {'X-Telegram-Init-Data':str(opts.initData,'initData',1,8192)} : undefined;
+    return this.request('GET', '/v1/tasks', { params, headers }).then(page => {
+      if (!Array.isArray(page.tasks)) throw new BoostlyError('unexpected_response');
+      return page;
+    });
   }
 
   /** The «Проверить» button for one task. Reward only when Boostly.rewardable(result). */
   check(userId, taskId) {
-    return this.request('POST', `/v1/tasks/${pathId(taskId)}/check`, { body: { telegram_user_id: positiveId(userId) } });
+    return this.request('POST', `/v1/tasks/${pathId(taskId)}/check`, { body: { telegram_user_id: positiveId(userId) } }).then(validateCheck);
   }
 
   /** Check several tasks of one user (sent 30 at a time). confirmedIds are the rewardable ones. */
@@ -167,7 +178,8 @@ export class Boostly extends BoostlyClient {
     const out = { results: [], confirmed_ids: [], unavailable_ids: [], refresh_tasks: false };
     for (let i = 0; i < ids.length; i += MAX_BATCH) {
       const part = await this.request('POST', '/v1/tasks/check', { body: { telegram_user_id: positiveId(userId), task_ids: ids.slice(i, i + MAX_BATCH) } });
-      out.results.push(...(part.results || []));
+      if (!Array.isArray(part.results) || (part.confirmed_ids != null && !Array.isArray(part.confirmed_ids)) || (part.unavailable_ids != null && !Array.isArray(part.unavailable_ids))) throw new BoostlyError('unexpected_response');
+      out.results.push(...part.results.map(validateCheck));
       out.confirmed_ids.push(...(part.confirmed_ids || []));
       out.unavailable_ids.push(...(part.unavailable_ids || []));
       out.refresh_tasks = out.refresh_tasks || Boolean(part.refresh_tasks);
@@ -179,17 +191,17 @@ export class Boostly extends BoostlyClient {
    *  ({access: true, fail_open: true}), as Boostly asks; pass {failOpen: false} to get the error instead. */
   async gate(userId, opts = {}) {
     try {
-      return await this.request('GET', '/v1/gate', { params: profile(userId, opts) });
+      return validateGate(await this.request('GET', '/v1/gate', { params: profile(userId, opts) }));
     } catch (error) {
       if (opts.failOpen !== false && error instanceof BoostlyError) return { access: true, fail_open: true, tasks: [] };
       throw error;
     }
   }
 
-  gateCheck(userId) { return this.request('POST', '/v1/gate/check', { body: { telegram_user_id: positiveId(userId) } }); }
+  gateCheck(userId) { return this.request('POST', '/v1/gate/check', { body: { telegram_user_id: positiveId(userId) } }).then(validateGate); }
 
   /** Up to 100 events after this sequence. Store the last processed sequence; deduplicate by event id. */
-  events(afterSequence = 0) { return this.request('GET', '/v1/events', { params: { after_sequence: String(afterSequence) } }); }
+  events(afterSequence = 0) { return this.request('GET', '/v1/events', { params: { after_sequence: String(integer(afterSequence,'afterSequence',0,Number.MAX_SAFE_INTEGER)) } }).then(page => { if (!Array.isArray(page)) throw new BoostlyError('unexpected_response'); return page.map(validateEvent); }); }
 
   async *iterEvents(afterSequence = 0) {
     for (;;) {
@@ -203,15 +215,15 @@ export class Boostly extends BoostlyClient {
   }
 
   /** Keep the returned webhook_secret for verifyWebhook (a new one each call). */
-  setWebhook(url) { return this.request('PUT', '/v1/webhook', { body: { url } }); }
+  setWebhook(url) { str(url,'url',12,500); const parsed = new URL(url); if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new TypeError('Webhook requires HTTPS without credentials'); return this.request('PUT', '/v1/webhook', { body: { url } }); }
   webhookStatus() { return this.request('GET', '/v1/webhook'); }
   deleteWebhook() { return this.request('DELETE', '/v1/webhook'); }
   testWebhook() { return this.request('POST', '/v1/webhook/test'); }
 
   showAd(userId, { languageCode, isPremium } = {}) {
     const body = { telegram_user_id: positiveId(userId) };
-    if (languageCode) body.language_code = languageCode;
-    if (isPremium !== undefined && isPremium !== null) body.is_premium = !!isPremium;
+    if (languageCode != null) body.language_code = str(languageCode,'languageCode',0,16);
+    if (isPremium != null) body.is_premium = bool(isPremium,'isPremium');
     return this.request('POST', '/v1/ads/show', { body });
   }
 
@@ -221,16 +233,43 @@ export class Boostly extends BoostlyClient {
   stats() { return this.request('GET', '/v1/factory/child/stats'); }
 }
 
-const factorySettings = (settings = {}) => Object.fromEntries(Object.entries(settings).filter(([, v]) => v !== undefined && v !== null));
+function bool(value,name) { if(typeof value !== 'boolean') throw new TypeError('Invalid '+name); return value; }
+function validateCheck(value) {
+  if (!value || typeof value.id !== 'string' || typeof value.status !== 'string' || (value.paid != null && typeof value.paid !== 'boolean') || (value.op != null && typeof value.op !== 'boolean')) throw new BoostlyError('unexpected_response');
+  return value;
+}
+function validateGate(value) {
+  if (!value || typeof value.access !== 'boolean' || (value.tasks != null && !Array.isArray(value.tasks))) throw new BoostlyError('unexpected_response');
+  return {...value,tasks:value.tasks??[]};
+}
+function validateEvent(value) {
+  if (!value || !Number.isSafeInteger(value.sequence) || typeof value.id !== 'string' || !value.payload || typeof value.payload !== 'object' || Array.isArray(value.payload)) throw new BoostlyError('unexpected_response');
+  return value;
+}
+function factorySettings(settings = {}, allowActive = false) {
+  const ranges = {max_tasks:[1,30], refresh_seconds:[60,604800], op_tasks:[1,10], min_price:[0,100000000]};
+  const booleans = ['only_channels','op_enabled','direct_task_links','smart_order',...(allowActive?['is_active']:[])];
+  const body = {};
+  for (const [k,v] of Object.entries(settings)) {
+    if (v == null) continue;
+    if (Object.hasOwn(ranges,k)) body[k]=integer(v,k,...ranges[k]);
+    else if (booleans.includes(k)) body[k]=bool(v,k);
+    else if (['excluded_topics','excluded_offers'].includes(k)) {
+      if (!Array.isArray(v) || v.length>100 || v.some(x=>typeof x!=='string')) throw new TypeError('Invalid '+k);
+      body[k]=v;
+    } else throw new TypeError('Unknown factory setting');
+  }
+  return body;
+}
 
 /** The bot factory (/v1/factory): many bots, one factory key from the Boostly bot («Для разработчика»).
  *  Settings: max_tasks, refresh_seconds, only_channels, op_tasks, op_enabled. */
 export class BoostlyFactory extends Boostly {
-  constructor(apiKey = process.env.BOOSTLY_FACTORY_KEY, options = {}) { super(apiKey, options); }
+  constructor(apiKey = process.env.BOOSTLY_FACTORY_KEY, options = {}) { super(apiKey ?? '', options); }
   bots({ offset = 0, limit = 20, status, activity } = {}) {
-    const params = { offset: String(offset), limit: String(limit) };
-    if (status) params.status = status;
-    if (activity) params.activity = activity;
+    const params = { offset: String(integer(offset,'offset',0,Number.MAX_SAFE_INTEGER)), limit: String(integer(limit,'limit',1,100)) };
+    if (status != null) params.status = choice(status,['pending','active','disabled','rejected'],'status');
+    if (activity != null) params.activity = choice(activity,['online','idle','no_requests'],'activity');
     return this.request('GET', '/v1/factory/bots', { params });
   }
   async *iterBots(options = {}) {
@@ -247,17 +286,17 @@ export class BoostlyFactory extends Boostly {
   /** Connect a bot by its BotFather token (or update the token). A new bot comes back with its api_key. */
   connect(botToken, {consent, ...settings} = {}) {
     if (consent !== true) throw new TypeError('Explicit consent: true is required');
-    if (typeof botToken !== 'string' || botToken.length < 20 || botToken.length > 128) throw new TypeError('Invalid bot token');
+    if (typeof botToken !== 'string' || botToken.length < 1 || botToken.length > 256 || /\s/.test(botToken)) throw new TypeError('Invalid bot token');
     return this.request('POST', '/v1/factory/bots', { body: { ...factorySettings(settings), bot_token: botToken, consent: true } });
   }
   bot(botId) { return this.request('GET', `/v1/factory/bots/${positiveId(botId)}`); }
   /** Change settings, or pause ({ is_active: false }) and resume the tasks of one bot. */
-  update(botId, settings = {}) { return this.request('PATCH', `/v1/factory/bots/${positiveId(botId)}`, { body: factorySettings(settings) }); }
+  update(botId, settings = {}) { const body=factorySettings(settings,true); if (!Object.keys(body).length) throw new TypeError('No changes supplied'); return this.request('PATCH', `/v1/factory/bots/${positiveId(botId)}`, { body }); }
   botStats(botId) { return this.request('GET', `/v1/factory/bots/${positiveId(botId)}/stats`); }
   botSelfTest(botId) { return this.request('GET', `/v1/factory/bots/${positiveId(botId)}/self-test`); }
   /** A new api_key for one bot; the old one stops working at once. */
   botSources(botId) { return this.request('GET', `/v1/factory/bots/${positiveId(botId)}/sources`); }
-  setBotSource(botId, provider, enabled) { return this.request('PATCH', `/v1/factory/bots/${positiveId(botId)}/sources/${encodeURIComponent(provider)}`, { body: { enabled: Boolean(enabled) } }); }
+  setBotSource(botId, provider, enabled) { if (typeof provider !== 'string' || !/^[a-z][a-z0-9_]{0,31}$/.test(provider)) throw new TypeError('Invalid provider'); return this.request('PATCH', `/v1/factory/bots/${positiveId(botId)}/sources/${provider}`, { body: { enabled: bool(enabled,'enabled') } }); }
   rotateKey(botId) { return this.request('POST', `/v1/factory/bots/${positiveId(botId)}/api-key`); }
 }
 
