@@ -79,7 +79,7 @@ class BoostlyClient {
     this.fetch = fetchImpl;
   }
 
-  async request(method, path, { params, body, headers, idempotencyKey, emptyOk = false } = {}) {
+  async request(method, path, { params, body, headers, idempotencyKey, emptyOk = false, validate } = {}) {
     const url = new URL(this.baseUrl + path);
     if (!path.startsWith('/') || url.origin !== new URL(this.baseUrl).origin) throw new TypeError('Invalid API path');
     for (const [k, v] of Object.entries(params || {})) url.searchParams.set(k, v);
@@ -121,7 +121,7 @@ class BoostlyClient {
       }
     } catch (error) {
       if (error instanceof BoostlyError) throw error;
-      throw failure('network_error', null, { retryable: !idempotencyKey });
+      throw failure('network_error', null, { retryable: method === 'GET' && !idempotencyKey });
     }
     let data = null;
     try { data = raw.trim() ? JSON.parse(raw) : null; }
@@ -129,12 +129,13 @@ class BoostlyClient {
     if (response.ok) {
       if (data === null && emptyOk) return null;
       if (data === null || typeof data !== 'object') throw failure('unexpected_response', response.status);
+      if (validate && !validate(data)) throw failure('unexpected_response', response.status);
       return data;
     }
     const retryAfter = Number(response.headers.get('Retry-After')) || null;
     const candidate = data?.error?.code;
     const code = typeof candidate === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(candidate) && !candidate.includes(this.apiKey) ? candidate : `http_${response.status}`;
-    throw failure(code, response.status, { retryAfter, retryable: !idempotencyKey && (response.status === 429 || response.status >= 500) });
+    throw failure(code, response.status, { retryAfter, retryable: method === 'GET' && !idempotencyKey && (response.status === 429 || response.status >= 500) });
   }
 
 }
@@ -371,7 +372,7 @@ function campaignPath(id) { return '/campaigns/' + pathId(id); }
 /** Advertiser API: personal account key; never put this key in a browser. */
 export class BoostlyAdvertiser extends BoostlyClient {
   constructor(apiKey = process.env.BOOSTLY_ADVERTISER_KEY, options = {}) { super(apiKey, options); }
-  balance() { return this.request('GET', '/balance'); }
+  balance() { return this.request('GET', '/balance', {validate: v => !Array.isArray(v) && Number.isSafeInteger(v.available_minor) && ['bonus_minor','campaign_reserved_minor','withdrawal_reserved_minor','held_minor','debt_minor'].every(k=>v[k] == null || Number.isSafeInteger(v[k]))}); }
   history() { return this.request('GET', '/history'); }
   transferRecipient(recipient) {
     if (typeof recipient === 'number') recipient = String(positiveId(recipient));
@@ -379,7 +380,7 @@ export class BoostlyAdvertiser extends BoostlyClient {
     return this.request('GET', '/balance/transfer-recipient', {params: {recipient: recipient.trim()}});
   }
   transfer(recipientTelegramId, amountMinor, {idempotencyKey} = {}) {
-    return this.request('POST', '/balance/transfers', {body: {recipient_telegram_id: positiveId(recipientTelegramId), amount_minor: amount(amountMinor)}, idempotencyKey: moneyKey(idempotencyKey)});
+    return this.request('POST', '/balance/transfers', {body: {recipient_telegram_id: positiveId(recipientTelegramId), amount_minor: amount(amountMinor)}, idempotencyKey: moneyKey(idempotencyKey), validate: v => Number.isSafeInteger(v.journal_id) && v.journal_id > 0 && v.amount_minor === amountMinor});
   }
   campaignsMeta() { return this.request('GET', '/campaigns/meta'); }
   campaigns() { return this.request('GET', '/campaigns'); }
@@ -405,7 +406,7 @@ export class BoostlyAdvertiser extends BoostlyClient {
       if (bot_link != null) body.bot_link = str(bot_link,'bot_link',8,300);
     }
     if (only_platforms != null) body.only_platforms = platforms(only_platforms);
-    return this.request('POST','/campaigns',{body,idempotencyKey:moneyKey(idempotencyKey)});
+    return this.request('POST','/campaigns',{body,idempotencyKey:moneyKey(idempotencyKey),validate:v=>typeof v.id==='string'&&v.id.length>0&&typeof v.status==='string'&&v.status.length>0});
   }
   editCampaign(id,{title,topic,price_minor,budget_minor,limit_total} = {}) {
     const body = {};
@@ -420,7 +421,7 @@ export class BoostlyAdvertiser extends BoostlyClient {
   deleteCampaign(id) { return this.request('DELETE',campaignPath(id)); }
   setCampaignBots(id, ids) { return this.request('POST',campaignPath(id)+'/bots',{body:{only_platforms:platforms(ids)}}); }
   spreadCampaign(id,days) { return this.request('POST',campaignPath(id)+'/spread',{body:{days:integer(days,'days',1,90)}}); }
-  fundCampaign(id,amountMinor,{idempotencyKey}={}) { return this.request('POST',campaignPath(id)+'/fund',{body:{amount_minor:amount(amountMinor)},idempotencyKey:moneyKey(idempotencyKey)}); }
+  fundCampaign(id,amountMinor,{idempotencyKey}={}) { return this.request('POST',campaignPath(id)+'/fund',{body:{amount_minor:amount(amountMinor)},idempotencyKey:moneyKey(idempotencyKey),validate:v=>Number.isSafeInteger(v.budget_minor)&&v.budget_minor>=0&&Number.isSafeInteger(v.spent_minor)&&v.spent_minor>=0&&typeof v.status==='string'&&v.status.length>0}); }
   setCampaignLink(id,link='') { return this.request('POST',campaignPath(id)+'/link',{body:{link:str(link,'link',0,300)}}); }
   setCampaignState(id,status) { return this.request('POST',campaignPath(id)+'/state',{body:{status:choice(status,['active','paused','closed'],'status')}}); }
   catalog() { return this.request('GET','/catalog'); }
