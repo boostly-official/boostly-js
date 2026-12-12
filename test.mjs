@@ -99,6 +99,7 @@ const recorder = async (url, init) => {
   if (request.path === '/v1/tasks/check') return json(200,{results:[{id:'t1',status:'confirmed',paid:true}],confirmed_ids:['t1']});
   if (request.path === '/v1/tasks/t1/check') return json(200,{id:'t1',status:'confirmed',paid:true});
   if (request.path === '/v1/events') return json(200,[]);
+  if (request.path === '/v1/webhook/history') return json(200,{items:[]});
   return json(200,{status:'ok'});
 };
 const ad = new BoostlyAdvertiser('personal-key',{fetch:recorder});
@@ -222,6 +223,9 @@ const remaining = [
   ['GET','/v1/webhook',()=>platform.webhookStatus()],
   ['DELETE','/v1/webhook',()=>platform.deleteWebhook()],
   ['POST','/v1/webhook/test',()=>platform.testWebhook()],
+  ['POST','/v1/sandbox/run',()=>platform.sandboxRun({sendWebhook:true}),undefined,{send_webhook:'true'}],
+  ['GET','/v1/webhook/history',()=>platform.webhookHistory()],
+  ['POST','/v1/webhook/replay/5',()=>platform.webhookReplay(5)],
   ['GET','/v1/self-test',()=>platform.selfTest()],
   ['GET','/v1/factory/child/stats',()=>platform.stats()],
   ['GET','/v1/factory/bots',()=>factory.bots({offset:1,limit:10,status:'active'}),undefined,{offset:'1',limit:'10',status:'active'}],
@@ -245,5 +249,11 @@ for (const [method,path,call,body,query] of remaining) {
   assert.deepEqual(last.query,query||{});
   assert.equal(last.headers.Authorization,path.startsWith('/v1/factory/bots')?'Bearer factory-key':'Bearer platform-key');
 }
-assert.equal(matrix.length+remaining.length,42);
-console.log('all 42 documented API routes: mock request checks passed');
+assert.equal(matrix.length+remaining.length,45);
+console.log('all 45 documented API routes: mock request checks passed');
+
+const longIds = Array.from({length:50},(_,i)=>String(i).padStart(2,'0')+'x'.repeat(250));
+await platform.tasks(1,{exclude:longIds});
+assert.deepEqual(recorded.at(-1).query.exclude.split(','),longIds.slice(0,7));
+assert.throws(()=>platform.webhookReplay(0));
+assert.throws(()=>platform.sandboxRun({sendWebhook:'true'}));
