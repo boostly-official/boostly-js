@@ -38,13 +38,14 @@ export interface GateResult { access: boolean; fail_open?: boolean; text?: strin
 export interface BoostlyEvent {
   sequence: number;
   id: string;
-  created_at: number | string;
+  created_at?: string | null;
   payload: { event: string; task_id?: string; [key: string]: unknown };
 }
 
 export interface ProfileOptions { languageCode?: string; firstName?: string; username?: string; isPremium?: boolean; }
 
 export declare class BoostlyError extends Error {
+  constructor(code: string, status?: number | null, options?: { retryAfter?: number | null; retryable?: boolean });
   code: string;
   status: number | null;
   retryAfter: number | null;
@@ -52,7 +53,7 @@ export declare class BoostlyError extends Error {
   idempotencyKey?: string;
 }
 
-export declare function rewardable(result: CheckResult | Record<string, unknown> | null | undefined): boolean;
+export declare function rewardable(result: CheckResult | BoostlyEvent | Record<string, unknown> | null | undefined): boolean;
 
 export declare function verifyWebhook(
   body: string | Uint8Array,
