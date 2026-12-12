@@ -2,7 +2,7 @@
 
 Official Node.js SDK for the Boostly Telegram bot monetization and advertising API. Includes TypeScript declarations and has no runtime dependencies.
 
-**Development preview:** The npm package is not published yet. The SDK implements the 42 routes documented by the Python SDK; final validation and publication are pending. Do not use this preview for production payouts.
+**Development preview:** The npm package is not published yet. The SDK implements the 45 routes documented by the Python SDK; final validation and publication are pending. Do not use this preview for production payouts.
 
 - [Boostly website](https://www.boostlyofficial.online/)
 - [Telegram bot](https://t.me/boostly_official_bot)
@@ -36,7 +36,7 @@ Keep API keys on your server, not in browsers or Telegram Mini App frontend code
 
 - Tasks and individual or batched verification
 - Mandatory subscription gate
-- Event polling and webhook management
+- Event polling, webhook management, delivery history, replay and sandbox tests
 - Webhook HMAC signature verification
 - Ad display and bot statistics
 - Factory client for connected bot management
