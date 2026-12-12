@@ -63,12 +63,10 @@ function profile(userId, { languageCode, firstName, username, isPremium } = {}) 
   return params;
 }
 
-export class Boostly {
-  static rewardable = rewardable;
-  static verifyWebhook = verifyWebhook;
+class BoostlyClient {
 
   /** @param {string} apiKey platform key from the Boostly bot. Options: baseUrl, timeoutMs (10 s), fetch. */
-  constructor(apiKey, { baseUrl = DEFAULT_BASE_URL, timeoutMs = 10000, fetch: fetchImpl = globalThis.fetch } = {}) {
+  constructor(apiKey, { baseUrl = process.env.BOOSTLY_BASE_URL || DEFAULT_BASE_URL, timeoutMs = 10000, fetch: fetchImpl = globalThis.fetch } = {}) {
     if (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey)) throw new TypeError('apiKey is required');
     const parsed = new URL(baseUrl);
     if ((parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(parsed.hostname))) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new TypeError('baseUrl must use HTTPS without credentials, query or fragment');
@@ -136,6 +134,13 @@ export class Boostly {
     const code = typeof candidate === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(candidate) && !candidate.includes(this.apiKey) ? candidate : `http_${response.status}`;
     throw failure(code, response.status, { retryAfter, retryable: !idempotencyKey && (response.status === 429 || response.status >= 500) });
   }
+
+}
+
+export class Boostly extends BoostlyClient {
+  static rewardable = rewardable;
+  static verifyWebhook = verifyWebhook;
+  constructor(apiKey = process.env.BOOSTLY_API_KEY, options = {}) { super(apiKey, options); }
 
   /** Tasks for one user. Button text: task.title, link: task.url exactly as given.
    *  Options: languageCode, firstName, username, isPremium, limit, kind, exclude (array), initData, gender, age. */
@@ -221,14 +226,30 @@ const factorySettings = (settings = {}) => Object.fromEntries(Object.entries(set
 /** The bot factory (/v1/factory): many bots, one factory key from the Boostly bot («Для разработчика»).
  *  Settings: max_tasks, refresh_seconds, only_channels, op_tasks, op_enabled. */
 export class BoostlyFactory extends Boostly {
+  constructor(apiKey = process.env.BOOSTLY_FACTORY_KEY, options = {}) { super(apiKey, options); }
   bots({ offset = 0, limit = 20, status, activity } = {}) {
     const params = { offset: String(offset), limit: String(limit) };
     if (status) params.status = status;
     if (activity) params.activity = activity;
     return this.request('GET', '/v1/factory/bots', { params });
   }
+  async *iterBots(options = {}) {
+    let offset = options.offset ?? 0;
+    for (;;) {
+      const page = await this.bots({...options, offset});
+      if (!Array.isArray(page.bots) || !Number.isSafeInteger(page.total)) throw new BoostlyError('unexpected_response');
+      if (!page.bots.length) return;
+      yield* page.bots;
+      offset += page.bots.length;
+      if (offset >= page.total) return;
+    }
+  }
   /** Connect a bot by its BotFather token (or update the token). A new bot comes back with its api_key. */
-  connect(botToken, settings = {}) { return this.request('POST', '/v1/factory/bots', { body: { bot_token: botToken, consent: true, ...factorySettings(settings) } }); }
+  connect(botToken, {consent, ...settings} = {}) {
+    if (consent !== true) throw new TypeError('Explicit consent: true is required');
+    if (typeof botToken !== 'string' || botToken.length < 20 || botToken.length > 128) throw new TypeError('Invalid bot token');
+    return this.request('POST', '/v1/factory/bots', { body: { ...factorySettings(settings), bot_token: botToken, consent: true } });
+  }
   bot(botId) { return this.request('GET', `/v1/factory/bots/${positiveId(botId)}`); }
   /** Change settings, or pause ({ is_active: false }) and resume the tasks of one bot. */
   update(botId, settings = {}) { return this.request('PATCH', `/v1/factory/bots/${positiveId(botId)}`, { body: factorySettings(settings) }); }
@@ -238,6 +259,122 @@ export class BoostlyFactory extends Boostly {
   botSources(botId) { return this.request('GET', `/v1/factory/bots/${positiveId(botId)}/sources`); }
   setBotSource(botId, provider, enabled) { return this.request('PATCH', `/v1/factory/bots/${positiveId(botId)}/sources/${encodeURIComponent(provider)}`, { body: { enabled: Boolean(enabled) } }); }
   rotateKey(botId) { return this.request('POST', `/v1/factory/bots/${positiveId(botId)}/api-key`); }
+}
+
+
+export function parseWebhook(body, headers, secret, options) {
+  if (!verifyWebhook(body, headers, secret, options)) throw new BoostlyError('invalid_signature');
+  let event;
+  try { event = JSON.parse(Buffer.from(body).toString('utf8')); }
+  catch { throw new BoostlyError('invalid_payload'); }
+  if (!event || !Number.isSafeInteger(event.sequence) || typeof event.id !== 'string' || !event.payload || typeof event.payload !== 'object' || Array.isArray(event.payload)) throw new BoostlyError('invalid_payload');
+  return event;
+}
+
+export const MINOR_PER_USD = 10000;
+export const MAX_AMOUNT_MINOR = 1000000000000;
+function integer(value, name, min, max) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new RangeError(name + ' must be a safe integer in range');
+  return value;
+}
+function amount(value) { return integer(value, 'amount_minor', 1, MAX_AMOUNT_MINOR); }
+export function usdToMinor(value) {
+  if (typeof value !== 'string') throw new TypeError('USD amount must be a decimal string');
+  const match = /^([+-]?)(\d{1,20})(?:\.(\d{1,4}))?$/.exec(value.trim());
+  if (!match) throw new RangeError('USD amount must have at most four decimal places');
+  const result = BigInt(match[2]) * 10000n + BigInt((match[3] || '').padEnd(4, '0'));
+  if (result > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError('Amount exceeds safe integer range');
+  return (match[1] === '-' ? -1 : 1) * Number(result) || 0;
+}
+export function minorToUsd(value) {
+  if (!Number.isSafeInteger(value)) throw new TypeError('Expected integer minor units');
+  const n = BigInt(Math.abs(value));
+  return (value < 0 ? '-' : '') + String(n / 10000n) + '.' + String(n % 10000n).padStart(4, '0');
+}
+export function formatUsd(value) {
+  const raw = minorToUsd(value);
+  const [whole, fraction] = raw.replace('-', '').split('.');
+  return (value < 0 ? '-' : '') + '
+ + whole + '.' + fraction.replace(/0+$/, '').padEnd(2, '0');
+}
+function moneyKey(key = 'sdk-' + randomUUID()) {
+  if (typeof key !== 'string' || !/^[\x20-\x7e]{8,128}$/.test(key) || key.trim() !== key) throw new TypeError('Invalid idempotency key');
+  return key;
+}
+function choice(value, options, name) {
+  if (!options.includes(value)) throw new TypeError('Invalid ' + name);
+  return value;
+}
+function str(value, name, min, max) {
+  if (typeof value !== 'string' || value.length < min || value.length > max) throw new TypeError('Invalid ' + name);
+  return value;
+}
+function platforms(values, min = 0) {
+  if (!Array.isArray(values) || values.length < min || values.length > 100 || values.some(v => typeof v !== 'string' || !/^[0-9a-f]{32}$/.test(v))) throw new TypeError('Expected catalog platform ids');
+  return values;
+}
+function campaignPath(id) { return '/campaigns/' + pathId(id); }
+
+/** Advertiser API: personal account key; never put this key in a browser. */
+export class BoostlyAdvertiser extends BoostlyClient {
+  constructor(apiKey = process.env.BOOSTLY_ADVERTISER_KEY, options = {}) { super(apiKey, options); }
+  balance() { return this.request('GET', '/balance'); }
+  history() { return this.request('GET', '/history'); }
+  transferRecipient(recipient) {
+    if (typeof recipient === 'number') recipient = String(positiveId(recipient));
+    if (typeof recipient !== 'string' || !/^(?:[0-9]{1,16}|@?[A-Za-z][A-Za-z0-9_]{2,31})$/.test(recipient.trim())) throw new TypeError('Invalid recipient');
+    return this.request('GET', '/balance/transfer-recipient', {params: {recipient: recipient.trim()}});
+  }
+  transfer(recipientTelegramId, amountMinor, {idempotencyKey} = {}) {
+    return this.request('POST', '/balance/transfers', {body: {recipient_telegram_id: positiveId(recipientTelegramId), amount_minor: amount(amountMinor)}, idempotencyKey: moneyKey(idempotencyKey)});
+  }
+  campaignsMeta() { return this.request('GET', '/campaigns/meta'); }
+  campaigns() { return this.request('GET', '/campaigns'); }
+  campaign(id) { return this.request('GET', campaignPath(id)); }
+  createCampaign({kind='channel', price_minor, budget_minor, limit_total, draft=false, title, topic, channel_ref, channel_id, link, bot_token, bot_link, audience, only_platforms, idempotencyKey} = {}) {
+    const body = {kind: choice(kind,['channel','bot','link','folder'],'kind'),price_minor:amount(price_minor)};
+    if (typeof draft !== 'boolean') throw new TypeError('Invalid draft');
+    if (!draft && (budget_minor == null || limit_total == null)) throw new TypeError('Budget and limit required');
+    if (draft) body.draft = true;
+    if (budget_minor != null) body.budget_minor = amount(budget_minor);
+    if (limit_total != null) body.limit_total = integer(limit_total,'limit_total',1,10000000);
+    if (title != null) body.title = str(title,'title',1,120);
+    if (topic != null) body.topic = str(topic,'topic',0,60);
+    if (audience != null) body.audience = choice(audience,['all','premium','ru'],'audience');
+    if (kind === 'channel' || kind === 'folder') {
+      if ((channel_ref == null) === (channel_id == null)) throw new TypeError('Exactly one channel reference or id required');
+      if (channel_ref != null) body.channel_ref = str(channel_ref,'channel_ref',4,160);
+      if (channel_id != null) body.channel_id = integer(channel_id,'channel_id',Number.MIN_SAFE_INTEGER,-1);
+    }
+    if (kind === 'link' || kind === 'folder') body.link = str(link,'link',8,300);
+    if (kind === 'bot') {
+      body.bot_token = str(bot_token,'bot_token',20,128);
+      if (bot_link != null) body.bot_link = str(bot_link,'bot_link',8,300);
+    }
+    if (only_platforms != null) body.only_platforms = platforms(only_platforms);
+    return this.request('POST','/campaigns',{body,idempotencyKey:moneyKey(idempotencyKey)});
+  }
+  editCampaign(id,{title,topic,price_minor,budget_minor,limit_total} = {}) {
+    const body = {};
+    if (title != null) body.title = str(title,'title',1,120);
+    if (topic != null) body.topic = str(topic,'topic',1,60);
+    if (price_minor != null) body.price = amount(price_minor);
+    if (budget_minor != null) body.budget = amount(budget_minor);
+    if (limit_total != null) body.limit_total = integer(limit_total,'limit_total',1,10000000);
+    if (!Object.keys(body).length) throw new TypeError('No changes supplied');
+    return this.request('PATCH',campaignPath(id),{body});
+  }
+  deleteCampaign(id) { return this.request('DELETE',campaignPath(id)); }
+  setCampaignBots(id, ids) { return this.request('POST',campaignPath(id)+'/bots',{body:{only_platforms:platforms(ids)}}); }
+  spreadCampaign(id,days) { return this.request('POST',campaignPath(id)+'/spread',{body:{days:integer(days,'days',1,90)}}); }
+  fundCampaign(id,amountMinor,{idempotencyKey}={}) { return this.request('POST',campaignPath(id)+'/fund',{body:{amount_minor:amount(amountMinor)},idempotencyKey:moneyKey(idempotencyKey)}); }
+  setCampaignLink(id,link='') { return this.request('POST',campaignPath(id)+'/link',{body:{link:str(link,'link',0,300)}}); }
+  setCampaignState(id,status) { return this.request('POST',campaignPath(id)+'/state',{body:{status:choice(status,['active','paused','closed'],'status')}}); }
+  catalog() { return this.request('GET','/catalog'); }
+  setCatalogCart(ids) { return this.request('POST','/catalog/cart',{body:{platforms:platforms(ids,1)}}); }
+  factoryKeyStatus() { return this.request('GET','/factory/key'); }
+  issueFactoryKey() { return this.request('POST','/factory/key'); }
+  revokeFactoryKey() { return this.request('DELETE','/factory/key',{emptyOk:true}); }
 }
 
 export default Boostly;
